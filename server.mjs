@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDotEnv } from './lib/env.mjs';
-import { callVisionJson } from './lib/ai-providers.mjs';
+import { callVisionJson, listProviderModels } from './lib/ai-providers.mjs';
 import {
   OCR_SEGMENTER_SYSTEM_PROMPT,
   QUESTION_GRADER_SYSTEM_PROMPT,
@@ -166,7 +166,13 @@ async function runGradeSegmentsStage(payload) {
 
   const graderProvider = payload.graderProvider || process.env.GRADER_PROVIDER || 'anthropic';
   const graderModel = payload.graderModel || process.env.GRADER_MODEL || 'claude-opus-5-6';
-  const apiKey = payload.graderApiKey || payload.apiKey || '';
+  const apiKey =
+    payload.graderApiKey ||
+    (payload.sameKeyForBoth || payload.graderProvider === payload.ocrProvider
+      ? payload.ocrApiKey
+      : '') ||
+    payload.apiKey ||
+    '';
   const answerImages = Array.isArray(payload.answerImages) ? payload.answerImages.filter(Boolean) : [];
 
   // Parallel per-question Chef #2 execution
@@ -280,6 +286,15 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(pathname.slice('/api/runs/'.length));
       const run = getRun(id);
       return run ? sendJson(res, 200, { run }) : sendJson(res, 404, { error: 'Run not found' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/provider/models') {
+      const payload = await readJsonBody(req);
+      const models = await listProviderModels({
+        provider: payload.provider || 'aicredits',
+        apiKey: payload.apiKey || '',
+      });
+      return sendJson(res, 200, { models });
     }
 
     if (req.method === 'POST' && pathname === '/api/pipeline/ocr') {

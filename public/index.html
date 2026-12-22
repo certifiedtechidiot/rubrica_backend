@@ -91,43 +91,67 @@
           </div>
           <div class="panel-body">
             <div id="live-settings" class="live-box" hidden>
-              <div class="label" style="color: #9f1239">Live AI Models & Keys (Never stored in frontend)</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                <span class="label" style="color: #9f1239;margin-bottom:0">Live AI Models &amp; Key (Test Safely)</span>
+                <button type="button" id="btn-fetch-models" class="btn" style="padding:4px 8px;font-size:11px" data-testid="btn-fetch-models">
+                  Check Models
+                </button>
+              </div>
+              <datalist id="model-suggestions">
+                <option value="gpt-4o"></option>
+                <option value="gpt-4o-mini"></option>
+                <option value="gemini-2.5-flash"></option>
+                <option value="gemini-2.5-pro"></option>
+                <option value="gemini-4-carbon"></option>
+                <option value="gemini-4-neon"></option>
+                <option value="claude-3-5-sonnet-20241022"></option>
+                <option value="claude-opus-5-6"></option>
+                <option value="claude-sonnet-5-6"></option>
+                <option value="gpt-6.3-astra"></option>
+              </datalist>
+              <div class="field">
+                <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;cursor:pointer">
+                  <input type="checkbox" id="same-key-toggle" checked />
+                  Use 1 API Key &amp; Gateway for both Chef 1 &amp; Chef 2
+                </label>
+              </div>
               <div class="grid-2 field">
                 <div>
                   <label class="label" for="ocr-provider">Chef 1 (OCR Provider)</label>
                   <select id="ocr-provider" class="select">
+                    <option value="aicredits" selected>AICredits Gateway</option>
                     <option value="gemini">Google Gemini</option>
                     <option value="openai">OpenAI</option>
                     <option value="anthropic">Anthropic</option>
-                    <option value="aicredits">AICredits Gateway</option>
                   </select>
                 </div>
                 <div>
-                  <label class="label" for="ocr-model">Chef 1 Model</label>
-                  <input id="ocr-model" class="input" value="gemini-4-carbon" />
+                  <label class="label" for="ocr-model">Chef 1 Model (OCR)</label>
+                  <input id="ocr-model" class="input" list="model-suggestions" value="gpt-4o" />
                 </div>
               </div>
               <div class="field">
-                <label class="label" for="ocr-key">Chef 1 API Key (leave empty if in .env)</label>
-                <input id="ocr-key" type="password" class="input" placeholder="AIza... or sk-..." />
+                <label class="label" for="ocr-key">API Key (paste here — or leave empty if in .env)</label>
+                <input id="ocr-key" type="password" class="input" placeholder="Paste your API key here..." data-testid="input-ocr-key" />
+                <div id="models-status" style="font-size:11px;color:var(--muted);margin-top:4px"></div>
               </div>
-              <div class="grid-2 field">
+              <div id="grader-provider-row" class="grid-2 field">
                 <div>
                   <label class="label" for="grader-provider">Chef 2 (Grader)</label>
                   <select id="grader-provider" class="select">
+                    <option value="aicredits" selected>AICredits Gateway</option>
                     <option value="anthropic">Anthropic Claude</option>
                     <option value="gemini">Google Gemini</option>
                     <option value="openai">OpenAI</option>
-                    <option value="aicredits">AICredits Gateway</option>
                   </select>
                 </div>
                 <div>
-                  <label class="label" for="grader-model">Chef 2 Model</label>
-                  <input id="grader-model" class="input" value="claude-opus-5-6" />
+                  <label class="label" for="grader-model">Chef 2 Model (Grader)</label>
+                  <input id="grader-model" class="input" list="model-suggestions" value="gpt-4o" />
                 </div>
               </div>
-              <div class="field" style="margin-bottom: 0">
-                <label class="label" for="grader-key">Chef 2 API Key (leave empty if in .env)</label>
+              <div id="grader-key-row" class="field" style="margin-bottom: 0" hidden>
+                <label class="label" for="grader-key">Chef 2 API Key (only if different)</label>
                 <input id="grader-key" type="password" class="input" placeholder="sk-ant-... or key..." />
               </div>
             </div>

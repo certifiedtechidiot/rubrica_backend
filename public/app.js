@@ -16,12 +16,17 @@ const els = {
   btnModeSandbox: document.getElementById('btn-mode-sandbox'),
   btnModeLive: document.getElementById('btn-mode-live'),
   liveSettings: document.getElementById('live-settings'),
+  sameKeyToggle: document.getElementById('same-key-toggle'),
+  btnFetchModels: document.getElementById('btn-fetch-models'),
+  modelsStatus: document.getElementById('models-status'),
+  modelSuggestions: document.getElementById('model-suggestions'),
   ocrProvider: document.getElementById('ocr-provider'),
   ocrModel: document.getElementById('ocr-model'),
   ocrKey: document.getElementById('ocr-key'),
   graderProvider: document.getElementById('grader-provider'),
   graderModel: document.getElementById('grader-model'),
   graderKey: document.getElementById('grader-key'),
+  graderKeyRow: document.getElementById('grader-key-row'),
   btnLoadSample: document.getElementById('btn-load-sample'),
   fileAnswer: document.getElementById('file-answer'),
   fileLabel: document.getElementById('file-label'),
@@ -639,9 +644,12 @@ async function runPipeline() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: state.mode,
-        graderProvider: els.graderProvider.value,
+        sameKeyForBoth: Boolean(els.sameKeyToggle?.checked),
+        ocrProvider: els.ocrProvider.value,
+        ocrApiKey: els.ocrKey.value,
+        graderProvider: els.sameKeyToggle?.checked ? els.ocrProvider.value : els.graderProvider.value,
         graderModel: els.graderModel.value,
-        graderApiKey: els.graderKey.value,
+        graderApiKey: els.sameKeyToggle?.checked ? els.ocrKey.value : els.graderKey.value,
         studentName: els.studentName.value,
         subject: els.subjectName.value,
         examTitle: state.sampleExam?.examTitle || 'Exam Paper Evaluation',
@@ -690,17 +698,97 @@ els.btnLoadSample.addEventListener('click', () => {
   void loadBuiltInSample();
 });
 
-els.fileAnswer.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const dataUrl = await new Promise((resolve, reject) => {
+async function downscaleImageDataUrl(file) {
+  const rawUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+  if (!file.type.startsWith('image/')) return rawUrl;
+
+  const img = new Image();
+  img.src = rawUrl;
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = reject;
+  });
+
+  const maxSide = 1600;
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+  if (scale >= 0.99 && file.size <= 650_000) return rawUrl;
+
+  const out = document.createElement('canvas');
+  out.width = Math.round(img.width * scale);
+  out.height = Math.round(img.height * scale);
+  out.getContext('2d').drawImage(img, 0, 0, out.width, out.height);
+  return out.toDataURL('image/jpeg', 0.88);
+}
+
+els.sameKeyToggle?.addEventListener('change', () => {
+  const shared = els.sameKeyToggle.checked;
+  if (els.graderKeyRow) els.graderKeyRow.hidden = shared;
+  if (shared) {
+    els.graderProvider.value = els.ocrProvider.value;
+    els.graderProvider.disabled = true;
+  } else {
+    els.graderProvider.disabled = false;
+  }
+});
+
+els.ocrProvider.addEventListener('change', () => {
+  if (els.sameKeyToggle?.checked) {
+    els.graderProvider.value = els.ocrProvider.value;
+  }
+  const p = els.ocrProvider.value;
+  if (p === 'gemini') {
+    els.ocrModel.value = 'gemini-2.5-flash';
+    if (els.sameKeyToggle?.checked) els.graderModel.value = 'gemini-2.5-pro';
+  } else if (p === 'anthropic') {
+    els.ocrModel.value = 'claude-3-5-sonnet-20241022';
+    if (els.sameKeyToggle?.checked) els.graderModel.value = 'claude-opus-5-6';
+  } else {
+    els.ocrModel.value = 'gpt-4o';
+    if (els.sameKeyToggle?.checked) els.graderModel.value = 'gpt-4o';
+  }
+});
+
+els.btnFetchModels?.addEventListener('click', async () => {
+  els.modelsStatus.textContent = 'Checking available models for your key...';
+  showError('');
+  try {
+    const res = await fetch('/api/provider/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: els.ocrProvider.value,
+        apiKey: els.ocrKey.value,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not fetch models');
+    const models = Array.isArray(body.models) ? body.models : [];
+    if (models.length && els.modelSuggestions) {
+      els.modelSuggestions.innerHTML = models
+        .map((id) => `<option value="${escapeHtml(id)}"></option>`)
+        .join('');
+    }
+    els.modelsStatus.textContent = models.length
+      ? `Found ${models.length} models (${models.slice(0, 6).join(', ')}${models.length > 6 ? '...' : ''}). Click the Model field to pick!`
+      : 'Connected, but provider returned an empty list.';
+  } catch (err) {
+    els.modelsStatus.textContent = '';
+    showError(err instanceof Error ? err.message : 'Failed to fetch provider models');
+  }
+});
+
+els.fileAnswer.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const dataUrl = await downscaleImageDataUrl(file);
   state.answerDataUrls = [dataUrl];
-  els.fileLabel.textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+  const kb = Math.round((dataUrl.length * 0.75) / 1024);
+  els.fileLabel.textContent = `${file.name} (optimized ~${kb} KB for fast low-cost OCR)`;
   els.answerPreview.src = file.type.startsWith('image/') ? dataUrl : '';
 });
 
@@ -745,6 +833,7 @@ els.btnRun.addEventListener('click', () => {
 });
 
 // Initialize on load
+els.sameKeyToggle?.dispatchEvent(new Event('change'));
 await loadBuiltInSample();
 await refreshRunsList();
 renderOutput();
