@@ -1,0 +1,15 @@
+{
+  "name": "rubrica-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rubrica visual backend orchestrator, multi-stage AI grading pipeline, and importable n8n workflow",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node scripts/smoke-test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

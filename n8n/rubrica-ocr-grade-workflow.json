@@ -1,0 +1,120 @@
+{
+  "name": "Rubrica Competition Pipeline (OCR Segmenter -> Diagram Crop -> Parallel Question Grader -> JSON + Mistakes)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rubrica-evaluate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "1. Website Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.body.ocrModel || 'gemini-4-carbon' }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"system_instruction\": {\n    \"parts\": [{ \"text\": \"Transcribe every handwritten step verbatim in Markdown + $LaTeX$. Quarantine scratched-out lines in crossedOutNotes. Group into question segments[] with box_2d [ymin,xmin,ymax,xmax] ONLY for drawings/diagrams. Return strict JSON.\" }]\n  },\n  \"contents\": [{\n    \"role\": \"user\",\n    \"parts\": [\n      { \"text\": \"Question Paper context:\\n\" + ($json.body.questionPaperText || '') },\n      { \"inline_data\": { \"mime_type\": $json.body.answerMimeType || 'image/jpeg', \"data\": $json.body.answerBase64 } }\n    ]\n  }],\n  \"generationConfig\": { \"temperature\": 0, \"responseMimeType\": \"application/json\" }\n}",
+        "options": {}
+      },
+      "id": "node-chef1-ocr",
+      "name": "2. Chef #1: OCR & Question Segmenter",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhookBody = $('1. Website Webhook').first().json.body;\nconst rawText = $input.first().json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nconst ocr = JSON.parse(rawText.replace(/^```json|```$/g, '').trim());\nconst segments = Array.isArray(ocr.segments) ? ocr.segments : [];\n\n// Expand diagram bounding boxes by +10% padding so labels never clip\nconst padBox = (box) => {\n  if (!Array.isArray(box) || box.length !== 4) return [0, 0, 1000, 1000];\n  const [y1, x1, y2, x2] = box.map(Number);\n  const py = Math.round((y2 - y1) * 0.1);\n  const px = Math.round((x2 - x1) * 0.1);\n  return [Math.max(0, y1 - py), Math.max(0, x1 - px), Math.min(1000, y2 + py), Math.min(1000, x2 + px)];\n};\n\nreturn segments.map((seg, idx) => ({\n  json: {\n    segmentIndex: idx,\n    questionNumber: seg.questionNumber || `Q${idx + 1}`,\n    maxMarksHint: seg.maxMarksHint || 5,\n    transcriptLatex: seg.transcriptLatex || '',\n    crossedOutNotes: seg.crossedOutNotes || '',\n    paddedDiagrams: (seg.diagramBoxes || []).map((d) => ({ ...d, box_2d: padBox(d.box_2d) })),\n    questionPaperText: webhookBody.questionPaperText || '',\n    answerKeyText: webhookBody.answerKeyText || '',\n    answerMimeType: webhookBody.answerMimeType || 'image/jpeg',\n    answerBase64: webhookBody.answerBase64,\n    graderModel: webhookBody.graderModel || 'claude-opus-5-6'\n  }\n}));"
+      },
+      "id": "node-split-segments",
+      "name": "3. Expand Crops & Split Q1..Qn",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": $json.graderModel,\n  \"max_tokens\": 2048,\n  \"temperature\": 0,\n  \"system\": \"Grade ONE question strictly against the Question Paper and Answer Key. Return strict JSON with marksAwarded, maxMarks, reason, confirmedStrengths[], and mistakesWithExamples[{questionNumber,topic,mistakePattern,studentWrote,correctFix,whyMarksLost}].\",\n  \"messages\": [{\n    \"role\": \"user\",\n    \"content\": [\n      { \"type\": \"text\", \"text\": \"Question: \" + $json.questionNumber + \"\\nQuestion Paper & Answer Key:\\n\" + $json.questionPaperText + \"\\n\\n\" + $json.answerKeyText + \"\\n\\nStudent Verbatim Answer:\\n\" + $json.transcriptLatex },\n      { \"type\": \"image\", \"source\": { \"type\": \"base64\", \"media_type\": $json.answerMimeType, \"data\": $json.answerBase64 } }\n    ]\n  }]\n}",
+        "options": {}
+      },
+      "id": "node-chef2-grader",
+      "name": "4. Chef #2: Parallel Question Grader",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst questions = items.map((item, idx) => {\n  const text = (item.json.content || []).map((c) => c.text || '').join('');\n  const clean = text.replace(/^```json|```$/g, '').trim();\n  const parsed = JSON.parse(clean);\n  return {\n    questionNumber: parsed.questionNumber || `Q${idx + 1}`,\n    maxMarks: Number(parsed.maxMarks || 0),\n    marksAwarded: Number(parsed.marksAwarded || 0),\n    reason: parsed.reason || '',\n    confirmedStrengths: parsed.confirmedStrengths || [],\n    mistakesWithExamples: parsed.mistakesWithExamples || []\n  };\n});\n\nconst score = questions.reduce((s, q) => s + q.marksAwarded, 0);\nconst maxScore = questions.reduce((s, q) => s + q.maxMarks, 0);\nconst percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;\nconst mistakesFile = questions.flatMap((q) => q.mistakesWithExamples);\n\nreturn [{\n  json: {\n    score,\n    maxScore,\n    percentage,\n    confirmedStrengths: [...new Set(questions.flatMap((q) => q.confirmedStrengths))],\n    watchOutAreas: [...new Set(mistakesFile.map((m) => m.mistakePattern))],\n    mistakesFile,\n    questions\n  }\n}];"
+      },
+      "id": "node-deterministic-aggregator",
+      "name": "5. Deterministic Score & Mistakes JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1220, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "node-respond",
+      "name": "6. Return JSON to Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1480, 300]
+    }
+  ],
+  "connections": {
+    "1. Website Webhook": {
+      "main": [[{ "node": "2. Chef #1: OCR & Question Segmenter", "type": "main", "index": 0 }]]
+    },
+    "2. Chef #1: OCR & Question Segmenter": {
+      "main": [[{ "node": "3. Expand Crops & Split Q1..Qn", "type": "main", "index": 0 }]]
+    },
+    "3. Expand Crops & Split Q1..Qn": {
+      "main": [[{ "node": "4. Chef #2: Parallel Question Grader", "type": "main", "index": 0 }]]
+    },
+    "4. Chef #2: Parallel Question Grader": {
+      "main": [[{ "node": "5. Deterministic Score & Mistakes JSON", "type": "main", "index": 0 }]]
+    },
+    "5. Deterministic Score & Mistakes JSON": {
+      "main": [[{ "node": "6. Return JSON to Website", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

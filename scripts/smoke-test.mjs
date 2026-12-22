@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const PORT = 8791;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+async function waitForHealth() {
+  for (let i = 0; i < 30; i += 1) {
+    try {
+      const res = await fetch(`${BASE}/api/health`);
+      if (res.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('Backend server did not start in time');
+}
+
+const proc = spawn(process.execPath, ['server.mjs'], {
+  cwd: process.cwd(),
+  env: { ...process.env, PORT: String(PORT) },
+  stdio: 'inherit',
+});
+
+try {
+  await waitForHealth();
+
+  // 1. Validate n8n workflow JSON loads cleanly
+  const n8nRes = await fetch(`${BASE}/api/n8n-workflow`);
+  assert.equal(n8nRes.status, 200);
+  const n8nJson = await n8nRes.json();
+  assert.equal(n8nJson.nodes.length, 6);
+
+  // 2. Run full sandbox pipeline via single-shot REST webhook
+  const runRes = await fetch(`${BASE}/api/pipeline/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'sandbox' }),
+  });
+  assert.equal(runRes.status, 200);
+  const runBody = await runRes.json();
+  assert.equal(runBody.run.frontendEvaluationJson.score, 7);
+  assert.equal(runBody.run.frontendEvaluationJson.maxScore, 13);
+  assert.equal(runBody.run.frontendEvaluationJson.percentage, 54);
+  assert.equal(runBody.run.mistakesFile.totalMistakes, 2);
+
+  // 3. Validate persistence in /api/runs/:id
+  const getRes = await fetch(`${BASE}/api/runs/${encodeURIComponent(runBody.run.runId)}`);
+  assert.equal(getRes.status, 200);
+
+  console.log('ALL_API_SMOKE_TESTS_PASSED');
+} finally {
+  proc.kill();
+  const runsFile = path.join(process.cwd(), 'data', 'runs.json');
+  if (fs.existsSync(runsFile)) fs.unlinkSync(runsFile);
+}
