@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -61,6 +62,29 @@ function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
       }
     });
     req.on('error', reject);
+  });
+}
+
+function cropWithPythonHelper(payload) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'scripts', 'image_tools.py');
+    const proc = spawn('python', [scriptPath, 'crop'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const stdout = [];
+    const stderr = [];
+    proc.stdout.on('data', (d) => stdout.push(d));
+    proc.stderr.on('data', (d) => stderr.push(d));
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      if (code !== 0) {
+        return reject(new Error(Buffer.concat(stderr).toString('utf8') || `Crop exited ${code}`));
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(stdout).toString('utf8')));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    proc.stdin.end(JSON.stringify(payload || {}));
   });
 }
 
@@ -267,6 +291,23 @@ const server = http.createServer(async (req, res) => {
           supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
         },
       });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/sample-sheet') {
+      const pngPath = path.join(PUBLIC_DIR, 'sample-sheet.png');
+      const b64 = fs.readFileSync(pngPath).toString('base64');
+      return sendJson(res, 200, {
+        mimeType: 'image/png',
+        base64: b64,
+        dataUrl: `data:image/png;base64,${b64}`,
+        sampleExam: SAMPLE_EXAM,
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/crop-diagrams') {
+      const payload = await readJsonBody(req);
+      const out = await cropWithPythonHelper(payload);
+      return sendJson(res, 200, out);
     }
 
     if (req.method === 'GET' && pathname === '/api/n8n-workflow') {

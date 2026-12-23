@@ -49,9 +49,12 @@ SUPABASE_SERVICE_ROLE_KEY=
 
 ## Included Files
 
-- `server.mjs` — Zero-dependency HTTP backend (`POST /api/pipeline/ocr`, `POST /api/pipeline/grade-segments`, `POST /api/pipeline/run`, `GET /api/runs`, `GET /api/samples`, `GET /api/n8n-workflow`)
-- `lib/ai-providers.mjs` — Real adapters for Google Gemini (`0..1000` `box_2d` coordinates + native PDF/image OCR), Anthropic Claude, OpenAI, OpenAI-compatible gateways (`api.aicredits.in`), and Mistral OCR
+- `server.mjs` — Zero-dependency HTTP backend (`POST /api/pipeline/ocr`, `POST /api/pipeline/grade-segments`, `POST /api/pipeline/run`, `GET /api/runs`, `GET /api/samples`, `GET /api/sample-sheet`, `POST /api/tools/crop-diagrams`, `GET /api/n8n-workflow`)
+- `lib/ai-providers.mjs` — Real adapters for Google Gemini, Anthropic Claude, OpenAI, AICredits Gateway (`api.aicredits.in`), and Mistral OCR
 - `lib/pipeline.mjs` — System prompts, padding/bounding-box expansion (`+10%`), deterministic score summation, Mistake-with-Example builder, and built-in sandbox simulation
 - `lib/storage.mjs` — Local JSON database (`data/runs.json`) + optional Supabase Postgres persistence
-- `public/index.html`, `public/app.js`, `public/styles.css` — Interactive **Visual Pipeline Studio** (no code reading required, live stage tracker, Canvas diagram cropper, Digitized Paper preview, Mistakes File viewer, DB JSON inspector)
-- `n8n/rubrica-ocr-grade-workflow.json` — Ready-to-import **n8n workflow** implementing Webhook → Chef #1 OCR → Diagram Crop → Split Q1..Qn → Parallel Chef #2 Grading → Deterministic JS Aggregator → Supabase Save → Webhook Response
+- `scripts/image_tools.py` — Pure Pillow helper for generating `public/sample-sheet.png` and cropping student diagrams from normalized `box_2d` coordinates
+- `scripts/build_n8n_workflow.py` — Generates both clean n8n v2 workflows inside `n8n/`
+- `n8n/rubrica-ocr-grade-workflow.json` — Core **n8n workflow** (`Manual Test` + `Webhook POST /webhook/rubrica-evaluate` → Normalize/Sample Fallback → Live AI vs Sandbox `If` → Chef #1 OCR → PIL Diagram Crop → Split `Q1..Qn` → Per-Question Chef #2 Grader → Deterministic JS Score + `mistakesFile` + `digitizedPaper` JSON)
+- `n8n/rubrica-form-upload-workflow.json` — Companion **n8n Upload Form UI** (`http://localhost:5678/form/rubrica-upload`) with photo upload, gateway/model selector, and HTML graded report screen
+- `n8n/start-n8n.cmd` & `n8n/LEARNING_GUIDE.md` — One-click local launcher and beginner walkthrough for learning every node safely using Sandbox (`Rs 0`) before live API runs

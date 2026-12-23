@@ -1,28 +1,241 @@
 {
-  "name": "Rubrica Competition Pipeline (OCR Segmenter -> Diagram Crop -> Parallel Question Grader -> JSON + Mistakes)",
+  "id": "rubrica-pipeline-v2",
+  "name": "1. Rubrica Core Grading Pipeline (OCR + Crop + Per-Question Grader)",
   "nodes": [
     {
+      "id": "sticky-1",
+      "name": "Note: Triggers & Input",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        40
+      ],
+      "parameters": {
+        "content": "### Stage 0-1: Triggers & Input Normalization\n- **0A Manual Test**: Click **Execute workflow** right in the editor to trace the Rs 0 built-in Aarav Verma sheet.\n- **0B Webhook**: `POST /webhook/rubrica-evaluate` receives requests from the Rubrica website or the Upload Form workflow.\n- **1E Snapshot**: Saves one clean input object so downstream nodes never fail after `If` branches.",
+        "width": 580,
+        "height": 150,
+        "color": 5
+      }
+    },
+    {
+      "id": "sticky-2",
+      "name": "Note: Chef 1 OCR",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        40
+      ],
+      "parameters": {
+        "content": "### Stage 2: Chef #1 (Verbatim OCR & Segmentation)\n- Transcribes handwritten steps at **temperature 0** into Markdown + `$LaTeX$`.\n- Quarantines crossed-out scratch lines so Chef #2 ignores them.\n- Outputs `box_2d` `[ymin, xmin, ymax, xmax]` coordinates for diagrams ONLY.\n- Switch cleanly between **Sandbox (Rs 0)** and **Live AI API**!",
+        "width": 660,
+        "height": 150,
+        "color": 4
+      }
+    },
+    {
+      "id": "sticky-3",
+      "name": "Note: Crop & Split",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2080,
+        40
+      ],
+      "parameters": {
+        "content": "### Stage 3-4: Real Diagram Cropper & Fan-Out\n- Expands every diagram box by **+10% padding** so axis labels never clip.\n- Calls `127.0.0.1:8787/api/tools/crop-diagrams` (Python PIL) to slice real diagram PNGs.\n- **4. Split Paper**: Breaks 1 exam into N separate items (`Q1`, `Q2`, `Q3`...) so Chef #2 grades each question individually!",
+        "width": 880,
+        "height": 150,
+        "color": 6
+      }
+    },
+    {
+      "id": "sticky-4",
+      "name": "Note: Chef 2 & Mistakes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3040,
+        40
+      ],
+      "parameters": {
+        "content": "### Stage 5-7: Per-Question Grading, Deterministic Math & Output\n- **Chef #2**: Runs once per question item against Question Paper + Answer Key + cropped diagram.\n- **6. Deterministic Score**: Sums marks in JS (never trusts LLM arithmetic!) and produces 3 clean outputs: `digitizedPaper`, `mistakesFile`, and `frontendEvaluationJson`.",
+        "width": 1220,
+        "height": 150,
+        "color": 3
+      }
+    },
+    {
+      "id": "node-manual-trigger",
+      "name": "0A. Test Manually (Built-in Sample)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        120,
+        240
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "node-webhook-trigger",
+      "name": "0B. Website Webhook (API Trigger)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        120,
+        460
+      ],
       "parameters": {
         "httpMethod": "POST",
         "path": "rubrica-evaluate",
         "responseMode": "responseNode",
         "options": {}
       },
-      "id": "node-webhook",
-      "name": "1. Website Webhook",
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 2,
-      "position": [180, 300]
+      "webhookId": "rubrica-evaluate-webhook"
     },
     {
+      "id": "node-1-normalize",
+      "name": "1. Normalize Inputs & Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        350
+      ],
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst isWebhook = Boolean(item.body && typeof item.body === 'object');\nconst src = isWebhook ? item.body : item;\nconst triggerSource = isWebhook ? 'webhook' : 'manual';\n\nconst DEFAULT_QP = `Q1 [4 Marks]: Solve the quadratic equation x^2 - 5x + 6 = 0 using factorization.\nQ2 [4 Marks]: Solve for x: -2(x - 3) + 4 = 12. Show each expansion step clearly.\nQ3 [5 Marks]: A block of mass m = 10 kg rests on a smooth inclined plane at angle 30 deg. Draw the free-body diagram showing gravity mg and normal N, and calculate the force pulling the block down the slope (take g = 9.8 m/s^2).`;\n\nconst DEFAULT_KEY = `Q1 Rubric (4 Marks): Factor as (x - 2)(x - 3) = 0 [2 marks]. Correct roots x = 2, x = 3 [2 marks].\nQ2 Rubric (4 Marks): Expand -2(x - 3) = -2x + 6 [2 marks]. Simplify -2x + 10 = 12 -> -2x = 2 [1 mark]. Final x = -1 [1 mark].\nQ3 Rubric (5 Marks): Correct ramp diagram with block, vertical mg, perpendicular N, and 30 deg angle [2 marks]. Correct parallel component F = mg sin(30 deg) [2 marks]. Calculation 10 x 9.8 x 0.5 = 49 N [1 mark].`;\n\nconst rawMode = String(src.mode || 'Sandbox Demo (Rs 0)').toLowerCase();\nconst mode = rawMode.includes('live') ? 'live' : 'sandbox';\n\nconst rawProv = String(src.provider || 'AICredits Gateway').toLowerCase();\nlet provider = 'aicredits';\nlet providerEndpoint = 'https://api.aicredits.in/v1/chat/completions';\nif (rawProv.includes('gemini') || rawProv.includes('google')) {\n  provider = 'gemini';\n  providerEndpoint = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';\n} else if (rawProv.includes('openai')) {\n  provider = 'openai';\n  providerEndpoint = 'https://api.openai.com/v1/chat/completions';\n} else if (rawProv.includes('anthropic') || rawProv.includes('claude')) {\n  provider = 'anthropic';\n  providerEndpoint = 'https://api.anthropic.com/v1/chat/completions';\n}\n\nconst ocrModel = String(src.ocrModel || 'gpt-4o').trim();\nconst graderModel = String(src.graderModel || ocrModel || 'gpt-4o').trim();\nconst apiKey = String(src.apiKey || src.ocrApiKey || '').trim();\n\nlet imageDataUrl = '';\nif (typeof src.answerImageUrl === 'string' && src.answerImageUrl.startsWith('data:')) {\n  imageDataUrl = src.answerImageUrl;\n} else if (typeof src.answerBase64 === 'string' && src.answerBase64.length > 50) {\n  const mime = src.answerMimeType || 'image/png';\n  imageDataUrl = `data:${mime};base64,${src.answerBase64}`;\n}\n\nconst questionPaperText = String(src.questionPaperText || '').trim() || DEFAULT_QP;\nconst answerKeyText = String(src.answerKeyText || '').trim() || DEFAULT_KEY;\nconst studentName = String(src.studentName || 'Aarav Verma').trim();\nconst subject = String(src.subject || 'Physics & Mathematics').trim();\n\nconst OCR_SYSTEM_PROMPT = \"You are Chef #1 (Rubrica Verbatim Exam OCR & Structural Segmenter).\\nYour ONLY job is to read the student's uploaded exam pages accurately and group their answers by question number \\u2014 NEVER grade, NEVER correct, and NEVER fix the student's algebra or spelling mistakes.\\n\\nRules:\\n1. Transcribe every handwritten step literally as written using Markdown and LaTeX ($...$ / $$...$$).\\n2. If a student scribbled out / crossed through rough work, put ONLY that crossed-out part in \\\"crossedOutNotes\\\" so the grader does NOT deduct marks for discarded scratchwork.\\n3. Merge multi-page answers into ONE segment per question.\\n4. Detect bounding boxes (\\\"box_2d\\\": [ymin, xmin, ymax, xmax] on 0..1000 integer scale) ONLY for drawn diagrams, figures, circuits, triangles, or plotted graphs \\u2014 NEVER crop pure text or equations.\\n5. Return ONLY valid JSON (no markdown fences) matching this exact schema:\\n{\\n  \\\"studentNameGuess\\\": \\\"string\\\",\\n  \\\"pageCount\\\": 1,\\n  \\\"fullTranscriptMarkdown\\\": \\\"string\\\",\\n  \\\"segments\\\": [\\n    {\\n      \\\"questionNumber\\\": \\\"Q1\\\",\\n      \\\"questionSummary\\\": \\\"brief label of what question this answers\\\",\\n      \\\"pages\\\": [1],\\n      \\\"maxMarksHint\\\": 5,\\n      \\\"transcriptLatex\\\": \\\"clean verbatim steps in Markdown + $LaTeX$\\\",\\n      \\\"crossedOutNotes\\\": \\\"any scratched-out rough work on this question, or empty string\\\",\\n      \\\"diagramBoxes\\\": [\\n        { \\\"page\\\": 1, \\\"label\\\": \\\"short description of diagram\\\", \\\"box_2d\\\": [0, 0, 1000, 1000] }\\n      ]\\n    }\\n  ]\\n}\";\nconst ocrUserPrompt = `QUESTION PAPER CONTEXT (use to identify question numbers & max marks only):\\n${questionPaperText}\\n\\nTranscribe ALL written steps verbatim into Markdown + $LaTeX$ grouped by question segment, keeping crossedOutNotes separate and detecting diagramBoxes ONLY for drawn diagrams.`;\n\nconst httpPayload = imageDataUrl ? {\n  model: ocrModel,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: OCR_SYSTEM_PROMPT },\n    {\n      role: 'user',\n      content: [\n        { type: 'text', text: ocrUserPrompt },\n        { type: 'image_url', image_url: { url: imageDataUrl } }\n      ]\n    }\n  ]\n} : null;\n\nreturn [{\n  json: {\n    triggerSource,\n    mode,\n    provider,\n    providerEndpoint,\n    ocrModel,\n    graderModel,\n    apiKey,\n    studentName,\n    subject,\n    questionPaperText,\n    answerKeyText,\n    imageDataUrl,\n    needsSampleImage: !imageDataUrl,\n    ocrSystemPrompt: OCR_SYSTEM_PROMPT,\n    ocrUserPrompt,\n    httpPayload\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-1b-needs-sample",
+      "name": "1B. Needs Built-in Sample Image?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-needs-sample",
+              "leftValue": "={{ $json.needsSampleImage }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-1c-fetch-sample",
+      "name": "1C. Fetch Sample Paper PNG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        230
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8787/api/sample-sheet",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "node-1d-attach-sample",
+      "name": "1D. Attach Sample Data URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        230
+      ],
+      "parameters": {
+        "jsCode": "const base = $('1. Normalize Inputs & Prompts').first().json;\nconst sampleRes = $input.first().json || {};\nconst imageDataUrl = sampleRes.dataUrl || '';\nif (!imageDataUrl) {\n  throw new Error('Sample paper image missing from http://127.0.0.1:8787/api/sample-sheet. Start server.mjs first.');\n}\n\nconst httpPayload = {\n  model: base.ocrModel,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: base.ocrSystemPrompt },\n    {\n      role: 'user',\n      content: [\n        { type: 'text', text: base.ocrUserPrompt },\n        { type: 'image_url', image_url: { url: imageDataUrl } }\n      ]\n    }\n  ]\n};\n\nreturn [{\n  json: {\n    ...base,\n    imageDataUrl,\n    needsSampleImage: false,\n    usedBuiltinSample: true,\n    httpPayload\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-1e-snapshot",
+      "name": "1E. Input Ready (Snapshot)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        350
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "node-2-if-live-ocr",
+      "name": "2. Live AI or Rs 0 Sandbox?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1400,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-live-ocr",
+              "leftValue": "={{ $json.mode }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "live"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-2a-chef1-http",
+      "name": "2A. Chef #1: Vision OCR API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1620,
+        230
+      ],
       "parameters": {
         "method": "POST",
-        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.body.ocrModel || 'gemini-4-carbon' }}:generateContent",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $json.providerEndpoint }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.apiKey }}"
+            },
             {
               "name": "Content-Type",
               "value": "application/json"
@@ -31,90 +244,587 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"system_instruction\": {\n    \"parts\": [{ \"text\": \"Transcribe every handwritten step verbatim in Markdown + $LaTeX$. Quarantine scratched-out lines in crossedOutNotes. Group into question segments[] with box_2d [ymin,xmin,ymax,xmax] ONLY for drawings/diagrams. Return strict JSON.\" }]\n  },\n  \"contents\": [{\n    \"role\": \"user\",\n    \"parts\": [\n      { \"text\": \"Question Paper context:\\n\" + ($json.body.questionPaperText || '') },\n      { \"inline_data\": { \"mime_type\": $json.body.answerMimeType || 'image/jpeg', \"data\": $json.body.answerBase64 } }\n    ]\n  }],\n  \"generationConfig\": { \"temperature\": 0, \"responseMimeType\": \"application/json\" }\n}",
-        "options": {}
-      },
-      "id": "node-chef1-ocr",
-      "name": "2. Chef #1: OCR & Question Segmenter",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [440, 300]
+        "jsonBody": "={{ JSON.stringify($json.httpPayload) }}",
+        "options": {
+          "timeout": 90000
+        }
+      }
     },
     {
-      "parameters": {
-        "jsCode": "const webhookBody = $('1. Website Webhook').first().json.body;\nconst rawText = $input.first().json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nconst ocr = JSON.parse(rawText.replace(/^```json|```$/g, '').trim());\nconst segments = Array.isArray(ocr.segments) ? ocr.segments : [];\n\n// Expand diagram bounding boxes by +10% padding so labels never clip\nconst padBox = (box) => {\n  if (!Array.isArray(box) || box.length !== 4) return [0, 0, 1000, 1000];\n  const [y1, x1, y2, x2] = box.map(Number);\n  const py = Math.round((y2 - y1) * 0.1);\n  const px = Math.round((x2 - x1) * 0.1);\n  return [Math.max(0, y1 - py), Math.max(0, x1 - px), Math.min(1000, y2 + py), Math.min(1000, x2 + px)];\n};\n\nreturn segments.map((seg, idx) => ({\n  json: {\n    segmentIndex: idx,\n    questionNumber: seg.questionNumber || `Q${idx + 1}`,\n    maxMarksHint: seg.maxMarksHint || 5,\n    transcriptLatex: seg.transcriptLatex || '',\n    crossedOutNotes: seg.crossedOutNotes || '',\n    paddedDiagrams: (seg.diagramBoxes || []).map((d) => ({ ...d, box_2d: padBox(d.box_2d) })),\n    questionPaperText: webhookBody.questionPaperText || '',\n    answerKeyText: webhookBody.answerKeyText || '',\n    answerMimeType: webhookBody.answerMimeType || 'image/jpeg',\n    answerBase64: webhookBody.answerBase64,\n    graderModel: webhookBody.graderModel || 'claude-opus-5-6'\n  }\n}));"
-      },
-      "id": "node-split-segments",
-      "name": "3. Expand Crops & Split Q1..Qn",
+      "id": "node-2a-parse",
+      "name": "2A-Parse. Extract OCR JSON",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [700, 300]
+      "position": [
+        1840,
+        230
+      ],
+      "parameters": {
+        "jsCode": "const snap = $('1E. Input Ready (Snapshot)').first().json;\nconst resp = $input.first().json || {};\n\nif (resp.error) {\n  throw new Error(`Chef #1 OCR API error: ${resp.error.message || JSON.stringify(resp.error)}`);\n}\n\nconst rawContent = resp.choices?.[0]?.message?.content;\nconst text = typeof rawContent === 'string'\n  ? rawContent\n  : Array.isArray(rawContent)\n    ? rawContent.map((p) => p.text || '').join('')\n    : '';\n\nconst cleaned = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();\nlet parsed;\ntry {\n  parsed = JSON.parse(cleaned);\n} catch {\n  const s = cleaned.indexOf('{');\n  const e = cleaned.lastIndexOf('}');\n  if (s >= 0 && e > s) parsed = JSON.parse(cleaned.slice(s, e + 1));\n  else throw new Error('Chef #1 did not return valid JSON: ' + cleaned.slice(0, 200));\n}\n\nconst usage = resp.usage || {};\nreturn [{\n  json: {\n    ocrResult: parsed,\n    ocrCost: {\n      inputTokens: Number(usage.prompt_tokens || 0),\n      outputTokens: Number(usage.completion_tokens || 0),\n      model: snap.ocrModel\n    }\n  }\n}];"
+      }
     },
     {
+      "id": "node-2b-sandbox-ocr",
+      "name": "2B. Chef #1: Sandbox Demo (Rs 0)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        470
+      ],
+      "parameters": {
+        "jsCode": "const snap = $('1E. Input Ready (Snapshot)').first().json;\nreturn [{\n  json: {\n    ocrResult: {\n      studentNameGuess: snap.studentName || 'Aarav Verma',\n      pageCount: 1,\n      fullTranscriptMarkdown: \"### Q1\\nx^2 - 5x + 6 = 0\\n(x - 2)(x - 3) = 0\\nx = 2, x = 3\\n\\n### Q2\\n[CROSSED_OUT: -2x - 5 + 4 = 12]\\n-2(x - 3) + 4 = 12\\n-2x - 6 + 4 = 12\\n-2x - 2 = 12 => x = -7\\n\\n### Q3\\n[DIAGRAM: Free-body diagram of 10 kg block on 30 deg ramp]\\nF = m g cos(30 deg) = 84.87 N\",\n      segments: [\n        {\n          questionNumber: 'Q1',\n          questionSummary: 'Quadratic equation factorization',\n          pages: [1],\n          maxMarksHint: 4,\n          transcriptLatex: '$$x^2 - 5x + 6 = 0$$\\n$$(x - 2)(x - 3) = 0$$\\n$$\\\\Rightarrow x = 2,\\\\; x = 3$$',\n          crossedOutNotes: '',\n          diagramBoxes: []\n        },\n        {\n          questionNumber: 'Q2',\n          questionSummary: 'Linear bracket expansion & solve for x',\n          pages: [1],\n          maxMarksHint: 4,\n          transcriptLatex: '$$-2(x - 3) + 4 = 12$$\\n$$-2x - 6 + 4 = 12$$\\n$$-2x - 2 = 12 \\\\Rightarrow x = -7$$',\n          crossedOutNotes: '-2x - 5 + 4 = 12 (crossed out rough line)',\n          diagramBoxes: []\n        },\n        {\n          questionNumber: 'Q3',\n          questionSummary: 'Inclined plane free-body diagram & downslope force',\n          pages: [1],\n          maxMarksHint: 5,\n          transcriptLatex: '[DIAGRAM_1: Inclined plane ramp 30 deg with block, mg, and N]\\n$$F = m g \\\\cos(30^\\\\circ)$$\\n$$F = 10 \\\\times 9.8 \\\\times 0.866 = 84.87\\\\text{ N}$$',\n          crossedOutNotes: '',\n          diagramBoxes: [\n            { page: 1, label: 'Free-body diagram (30 deg ramp + block + mg + N)', box_2d: [625, 110, 845, 535] }\n          ]\n        }\n      ]\n    },\n    ocrCost: { inputTokens: 0, outputTokens: 0, model: 'sandbox-demo (Rs 0)' }\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-3-prep-crops",
+      "name": "3. Inspect OCR & Prep Crops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2060,
+        350
+      ],
+      "parameters": {
+        "jsCode": "const snap = $('1E. Input Ready (Snapshot)').first().json;\nconst ocrOut = $input.first().json || {};\nconst ocrResult = ocrOut.ocrResult || {};\n\nconst padBox = (box) => {\n  if (!Array.isArray(box) || box.length !== 4) return [0, 0, 1000, 1000];\n  const [y1, x1, y2, x2] = box.map((v) => Math.max(0, Math.min(1000, Number(v) || 0)));\n  const py = Math.round(Math.max(1, y2 - y1) * 0.1);\n  const px = Math.round(Math.max(1, x2 - x1) * 0.1);\n  return [Math.max(0, y1 - py), Math.max(0, x1 - px), Math.min(1000, y2 + py), Math.min(1000, x2 + px)];\n};\n\nconst allDiagramBoxes = [];\nconst segments = (Array.isArray(ocrResult.segments) ? ocrResult.segments : []).map((seg, idx) => {\n  const qNum = String(seg.questionNumber || `Q${idx + 1}`);\n  const boxes = (Array.isArray(seg.diagramBoxes) ? seg.diagramBoxes : []).map((d) => {\n    const padded = {\n      questionNumber: qNum,\n      page: Number(d.page || 1),\n      label: String(d.label || 'Student diagram'),\n      box_2d: padBox(d.box_2d)\n    };\n    allDiagramBoxes.push(padded);\n    return padded;\n  });\n  return {\n    questionNumber: qNum,\n    questionSummary: String(seg.questionSummary || ''),\n    pages: Array.isArray(seg.pages) && seg.pages.length ? seg.pages.map(Number) : [1],\n    maxMarksHint: Math.max(0, Number(seg.maxMarksHint) || 0),\n    transcriptLatex: String(seg.transcriptLatex || ''),\n    crossedOutNotes: String(seg.crossedOutNotes || ''),\n    diagramBoxes: boxes,\n    croppedDiagrams: boxes\n  };\n});\n\nreturn [{\n  json: {\n    ...snap,\n    ocrCost: ocrOut.ocrCost || { inputTokens: 0, outputTokens: 0 },\n    ocrResult: { ...ocrResult, segments },\n    allDiagramBoxes\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-3-if-diagrams",
+      "name": "3-If. Any Diagrams to Crop?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2260,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-has-boxes",
+              "leftValue": "={{ $json.allDiagramBoxes.length }}",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              },
+              "rightValue": 0
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-3a-crop-http",
+      "name": "3A. Crop Diagram PNGs (PIL)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2480,
+        230
+      ],
       "parameters": {
         "method": "POST",
-        "url": "https://api.anthropic.com/v1/messages",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
+        "url": "http://127.0.0.1:8787/api/tools/crop-diagrams",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ imageDataUrl: $json.imageDataUrl, boxes: $json.allDiagramBoxes }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-3b-attach-crops",
+      "name": "3B. Attach Cropped Diagrams",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        230
+      ],
+      "parameters": {
+        "jsCode": "const state = $('3. Inspect OCR & Prep Crops').first().json;\nconst cropRes = $input.first().json || {};\nconst crops = Array.isArray(cropRes.crops) ? cropRes.crops : [];\n\nconst segments = (state.ocrResult?.segments || []).map((seg) => {\n  const matchingCrops = crops.filter((c) => c.questionNumber === seg.questionNumber);\n  return {\n    ...seg,\n    croppedDiagrams: matchingCrops.length ? matchingCrops : seg.diagramBoxes\n  };\n});\n\nreturn [{\n  json: {\n    ...state,\n    cropStatus: cropRes.error ? `Skipped crop (${cropRes.error})` : `Cropped ${crops.length} diagram(s)`,\n    ocrResult: { ...state.ocrResult, segments }\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-4-split",
+      "name": "4. Split Paper into Q1..Qn Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        350
+      ],
+      "parameters": {
+        "jsCode": "const state = $input.first().json;\nconst segments = state.ocrResult?.segments || [];\nif (segments.length === 0) {\n  throw new Error('Chef #1 did not return any question segments.');\n}\n\nconst GRADER_SYSTEM_PROMPT = \"You are Chef #2 (Rubrica Strict Per-Question Examiner).\\nYou are grading ONE SINGLE QUESTION segment for maximum accuracy.\\nAward step-by-step partial marks strictly according to the rubric/answer key. Never assume intermediate math the student did not write. Ignore crossedOutNotes unless no final answer exists.\\n\\nReturn ONLY valid JSON (no markdown fences) with this exact shape:\\n{\\n  \\\"questionNumber\\\": \\\"Q1\\\",\\n  \\\"maxMarks\\\": 4,\\n  \\\"marksAwarded\\\": 2,\\n  \\\"verdict\\\": \\\"correct\\\",\\n  \\\"reason\\\": \\\"Clear step-by-step marking justification\\\",\\n  \\\"confirmedStrengths\\\": [\\\"short skill demonstrated\\\"],\\n  \\\"mistakesWithExamples\\\": [\\n    {\\n      \\\"questionNumber\\\": \\\"Q1\\\",\\n      \\\"topic\\\": \\\"short topic name\\\",\\n      \\\"mistakePattern\\\": \\\"reusable mistake pattern name\\\",\\n      \\\"studentWrote\\\": \\\"exact wrong expression or step student wrote\\\",\\n      \\\"correctFix\\\": \\\"exact corrected expression or step\\\",\\n      \\\"whyMarksLost\\\": \\\"short explanation for student/teacher\\\"\\n    }\\n  ]\\n}\";\n\nreturn segments.map((seg, idx) => {\n  const cropUrls = (seg.croppedDiagrams || [])\n    .map((d) => d.croppedDataUrl)\n    .filter((u) => typeof u === 'string' && u.startsWith('data:'));\n  const attachedImages = [...cropUrls, ...(state.imageDataUrl ? [state.imageDataUrl] : [])].slice(0, 3);\n\n  const userPrompt = [\n    `Target Question: ${seg.questionNumber} (${seg.questionSummary || 'Exam question'})`,\n    `Hinted Max Marks: ${seg.maxMarksHint || 'infer from rubric'}`,\n    '',\n    'QUESTION PAPER:',\n    state.questionPaperText,\n    '',\n    'ANSWER KEY & MARKING RUBRIC:',\n    state.answerKeyText,\n    '',\n    'CHEF #1 VERBATIM STUDENT TRANSCRIPT (Markdown + $LaTeX$):',\n    seg.transcriptLatex || '(Empty)',\n    seg.crossedOutNotes ? `\\nIGNORED CROSSED-OUT ROUGH WORK:\\n${seg.crossedOutNotes}` : ''\n  ].join('\\n');\n\n  const httpPayload = {\n    model: state.graderModel,\n    temperature: 0,\n    messages: [\n      { role: 'system', content: GRADER_SYSTEM_PROMPT },\n      {\n        role: 'user',\n        content: [\n          { type: 'text', text: userPrompt },\n          ...attachedImages.map((url) => ({ type: 'image_url', image_url: { url } }))\n        ]\n      }\n    ]\n  };\n\n  return {\n    json: {\n      segmentIndex: idx,\n      mode: state.mode,\n      providerEndpoint: state.providerEndpoint,\n      apiKey: state.apiKey,\n      graderModel: state.graderModel,\n      questionNumber: seg.questionNumber,\n      maxMarksHint: seg.maxMarksHint,\n      segment: seg,\n      httpPayload\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "node-5-if-live-grade",
+      "name": "5. Live AI or Rs 0 Sandbox Grader?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3100,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-live-grade",
+              "leftValue": "={{ $json.mode }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "live"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-5a-chef2-http",
+      "name": "5A. Chef #2: Grade Each Question",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3320,
+        230
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.providerEndpoint }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "anthropic-version", "value": "2023-06-01" },
-            { "name": "Content-Type", "value": "application/json" }
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.apiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"model\": $json.graderModel,\n  \"max_tokens\": 2048,\n  \"temperature\": 0,\n  \"system\": \"Grade ONE question strictly against the Question Paper and Answer Key. Return strict JSON with marksAwarded, maxMarks, reason, confirmedStrengths[], and mistakesWithExamples[{questionNumber,topic,mistakePattern,studentWrote,correctFix,whyMarksLost}].\",\n  \"messages\": [{\n    \"role\": \"user\",\n    \"content\": [\n      { \"type\": \"text\", \"text\": \"Question: \" + $json.questionNumber + \"\\nQuestion Paper & Answer Key:\\n\" + $json.questionPaperText + \"\\n\\n\" + $json.answerKeyText + \"\\n\\nStudent Verbatim Answer:\\n\" + $json.transcriptLatex },\n      { \"type\": \"image\", \"source\": { \"type\": \"base64\", \"media_type\": $json.answerMimeType, \"data\": $json.answerBase64 } }\n    ]\n  }]\n}",
-        "options": {}
-      },
-      "id": "node-chef2-grader",
-      "name": "4. Chef #2: Parallel Question Grader",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [960, 300]
+        "jsonBody": "={{ JSON.stringify($json.httpPayload) }}",
+        "options": {
+          "timeout": 90000
+        }
+      }
     },
     {
-      "parameters": {
-        "jsCode": "const items = $input.all();\nconst questions = items.map((item, idx) => {\n  const text = (item.json.content || []).map((c) => c.text || '').join('');\n  const clean = text.replace(/^```json|```$/g, '').trim();\n  const parsed = JSON.parse(clean);\n  return {\n    questionNumber: parsed.questionNumber || `Q${idx + 1}`,\n    maxMarks: Number(parsed.maxMarks || 0),\n    marksAwarded: Number(parsed.marksAwarded || 0),\n    reason: parsed.reason || '',\n    confirmedStrengths: parsed.confirmedStrengths || [],\n    mistakesWithExamples: parsed.mistakesWithExamples || []\n  };\n});\n\nconst score = questions.reduce((s, q) => s + q.marksAwarded, 0);\nconst maxScore = questions.reduce((s, q) => s + q.maxMarks, 0);\nconst percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;\nconst mistakesFile = questions.flatMap((q) => q.mistakesWithExamples);\n\nreturn [{\n  json: {\n    score,\n    maxScore,\n    percentage,\n    confirmedStrengths: [...new Set(questions.flatMap((q) => q.confirmedStrengths))],\n    watchOutAreas: [...new Set(mistakesFile.map((m) => m.mistakePattern))],\n    mistakesFile,\n    questions\n  }\n}];"
-      },
-      "id": "node-deterministic-aggregator",
-      "name": "5. Deterministic Score & Mistakes JSON",
+      "id": "node-5a-parse",
+      "name": "5A-Parse. Extract Grade JSON",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1220, 300]
+      "position": [
+        3520,
+        230
+      ],
+      "parameters": {
+        "jsCode": "const splitItems = $('4. Split Paper into Q1..Qn Items').all();\nconst outputs = $input.all();\n\nreturn outputs.map((item, idx) => {\n  const segItem = splitItems[idx]?.json || {};\n  const resp = item.json || {};\n  if (resp.error) {\n    throw new Error(`Chef #2 error on ${segItem.questionNumber}: ${resp.error.message || JSON.stringify(resp.error)}`);\n  }\n\n  const rawContent = resp.choices?.[0]?.message?.content;\n  const text = typeof rawContent === 'string'\n    ? rawContent\n    : Array.isArray(rawContent)\n      ? rawContent.map((p) => p.text || '').join('')\n      : '';\n  const cleaned = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();\n  let grade;\n  try {\n    grade = JSON.parse(cleaned);\n  } catch {\n    const s = cleaned.indexOf('{');\n    const e = cleaned.lastIndexOf('}');\n    if (s >= 0 && e > s) grade = JSON.parse(cleaned.slice(s, e + 1));\n    else throw new Error('Chef #2 returned invalid JSON for ' + segItem.questionNumber);\n  }\n\n  const usage = resp.usage || {};\n  return {\n    json: {\n      segmentIndex: segItem.segmentIndex ?? idx,\n      segment: segItem.segment || {},\n      grade,\n      usage: {\n        inputTokens: Number(usage.prompt_tokens || 0),\n        outputTokens: Number(usage.completion_tokens || 0),\n        model: segItem.graderModel\n      }\n    }\n  };\n});"
+      }
     },
     {
+      "id": "node-5b-sandbox-grade",
+      "name": "5B. Chef #2: Sandbox Grader (Rs 0)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3320,
+        470
+      ],
+      "parameters": {
+        "jsCode": "const splitItems = $input.all();\nconst SIMULATED = {\n  Q1: {\n    questionNumber: 'Q1', maxMarks: 4, marksAwarded: 4, verdict: 'correct',\n    reason: 'Factored cleanly into (x - 2)(x - 3) = 0 (2/2) and solved roots x = 2, 3 (2/2).',\n    confirmedStrengths: ['Quadratic factorization & root isolation'],\n    mistakesWithExamples: []\n  },\n  Q2: {\n    questionNumber: 'Q2', maxMarks: 4, marksAwarded: 1, verdict: 'partial',\n    reason: 'Crossed-out rough line properly ignored. Lost 2 marks in bracket sign expansion (-2 x -3 = +6, wrote -6) and 1 mark on final root; awarded 1/4 for valid subsequent isolation.',\n    confirmedStrengths: ['Consistent algebraic transposition after expansion'],\n    mistakesWithExamples: [{\n      questionNumber: 'Q2',\n      topic: 'Linear Algebra',\n      mistakePattern: 'Negative sign error during bracket expansion',\n      studentWrote: '-2(x - 3) = -2x - 6',\n      correctFix: '-2(x - 3) = -2x + 6 -> -2x + 10 = 12 -> x = -1',\n      whyMarksLost: 'Multiplying two negative terms (-2 x -3) gives +6, not -6.'\n    }]\n  },\n  Q3: {\n    questionNumber: 'Q3', maxMarks: 5, marksAwarded: 2, verdict: 'partial',\n    reason: 'Cropped ramp diagram shows block, vertical mg, perpendicular N, and 30 deg angle (2/2). Used cos(30 deg) instead of sin(30 deg) along the slope (0/2, wrote 84.87 N instead of 49 N).',\n    confirmedStrengths: ['Clear free-body diagram force labeling'],\n    mistakesWithExamples: [{\n      questionNumber: 'Q3',\n      topic: 'Mechanics / Vectors',\n      mistakePattern: 'Swapped sin(theta) and cos(theta) on inclined plane',\n      studentWrote: 'F_parallel = mg cos(30 deg) = 84.87 N',\n      correctFix: 'F_parallel = mg sin(30 deg) = 10 x 9.8 x 0.5 = 49 N',\n      whyMarksLost: 'Force parallel to the inclined surface is mg sin(theta); mg cos(theta) acts perpendicular to the plane.'\n    }]\n  }\n};\n\nreturn splitItems.map((item, idx) => {\n  const segItem = item.json;\n  const qNum = segItem.questionNumber || `Q${idx + 1}`;\n  const grade = SIMULATED[qNum] || {\n    questionNumber: qNum,\n    maxMarks: segItem.maxMarksHint || 5,\n    marksAwarded: Math.max(0, (segItem.maxMarksHint || 5) - 1),\n    verdict: 'partial',\n    reason: 'Simulated Sandbox grading completed.',\n    confirmedStrengths: ['Clear step presentation'],\n    mistakesWithExamples: []\n  };\n  return {\n    json: {\n      segmentIndex: segItem.segmentIndex ?? idx,\n      segment: segItem.segment || {},\n      grade,\n      usage: { inputTokens: 0, outputTokens: 0, model: 'sandbox-demo (Rs 0)' }\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "node-6-aggregate",
+      "name": "6. Deterministic Score & Mistakes File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        350
+      ],
+      "parameters": {
+        "jsCode": "const snap = $('1E. Input Ready (Snapshot)').first().json;\nconst ocrState = $('3. Inspect OCR & Prep Crops').first().json;\nconst items = $input.all().map((i) => i.json).sort((a, b) => (a.segmentIndex || 0) - (b.segmentIndex || 0));\n\nconst questions = items.map((entry, idx) => {\n  const seg = entry.segment || {};\n  const g = entry.grade || {};\n  const maxMarks = Math.max(0, Number(g.maxMarks) || Number(seg.maxMarksHint) || 0);\n  const marksAwarded = Math.max(0, Math.min(maxMarks || 100, Number(g.marksAwarded) || 0));\n  return {\n    questionNumber: String(g.questionNumber || seg.questionNumber || `Q${idx + 1}`),\n    pages: seg.pages || [1],\n    maxMarks,\n    marksAwarded,\n    verdict: g.verdict || (marksAwarded >= maxMarks && maxMarks > 0 ? 'correct' : marksAwarded > 0 ? 'partial' : 'incorrect'),\n    reason: String(g.reason || ''),\n    transcriptLatex: seg.transcriptLatex || '',\n    crossedOutNotes: seg.crossedOutNotes || '',\n    croppedDiagrams: seg.croppedDiagrams || seg.diagramBoxes || [],\n    confirmedStrengths: Array.isArray(g.confirmedStrengths) ? g.confirmedStrengths : [],\n    mistakesWithExamples: Array.isArray(g.mistakesWithExamples) ? g.mistakesWithExamples : []\n  };\n});\n\n// Deterministic addition in JS \u2014 NEVER trust LLM arithmetic!\nconst score = Number(questions.reduce((s, q) => s + q.marksAwarded, 0).toFixed(2));\nconst maxScore = Number(questions.reduce((s, q) => s + q.maxMarks, 0).toFixed(2));\nconst percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;\n\nconst confirmedStrengths = [...new Set(questions.flatMap((q) => q.confirmedStrengths).filter(Boolean))];\nconst mistakesEntries = questions.flatMap((q) =>\n  (q.mistakesWithExamples || []).map((m) => ({\n    questionNumber: m.questionNumber || q.questionNumber,\n    topic: m.topic || snap.subject || 'General',\n    mistakePattern: m.mistakePattern || 'Conceptual slip',\n    studentWrote: m.studentWrote || '',\n    correctFix: m.correctFix || '',\n    whyMarksLost: m.whyMarksLost || q.reason\n  }))\n);\nconst watchOutAreas = [...new Set(mistakesEntries.map((m) => m.mistakePattern).filter(Boolean))];\n\nconst ocrCost = ocrState.ocrCost || { inputTokens: 0, outputTokens: 0 };\nconst graderInputTokens = items.reduce((s, it) => s + (it.usage?.inputTokens || 0), 0);\nconst graderOutputTokens = items.reduce((s, it) => s + (it.usage?.outputTokens || 0), 0);\n\nconst digitizedPaper = questions.map((q) => ({\n  questionNumber: q.questionNumber,\n  pages: q.pages,\n  maxMarks: q.maxMarks,\n  cleanMarkdownLatex: q.transcriptLatex,\n  ignoredCrossedOutNotes: q.crossedOutNotes,\n  diagrams: (q.croppedDiagrams || []).map((d) => ({\n    label: d.label,\n    box_2d: d.box_2d,\n    width: d.width,\n    height: d.height,\n    hasCroppedPng: Boolean(d.croppedDataUrl),\n    croppedDataUrl: d.croppedDataUrl || null\n  }))\n}));\n\nconst mistakesFile = {\n  fileName: `${(snap.studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '_')}_mistakes.json`,\n  generatedAt: new Date().toISOString(),\n  totalMistakes: mistakesEntries.length,\n  entries: mistakesEntries\n};\n\nconst frontendEvaluationJson = {\n  title: `${snap.subject} Exam Evaluation`,\n  studentName: snap.studentName,\n  subject: snap.subject,\n  score,\n  maxScore,\n  percentage,\n  confirmedStrengths,\n  watchOutAreas,\n  overallFeedback: mistakesEntries.length === 0\n    ? `Strong work (${score}/${maxScore}). All checked steps match the answer key.`\n    : `Scored ${score}/${maxScore} (${percentage}%). Review: ${mistakesEntries.map((m) => `${m.questionNumber} (${m.mistakePattern})`).join(', ')}.`,\n  questions: questions.map((q) => ({\n    questionNumber: q.questionNumber,\n    maxMarks: q.maxMarks,\n    marksAwarded: q.marksAwarded,\n    verdict: q.verdict,\n    reason: q.reason\n  }))\n};\n\nconst esc = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst qHtml = questions.map((q) =>\n  `<div style=\"margin:10px 0;padding:10px 12px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#f8fafc;\">` +\n  `<strong>${esc(q.questionNumber)}</strong> \u2014 <b>${q.marksAwarded} / ${q.maxMarks} marks</b> (${esc(q.verdict)})<br/>` +\n  `<small style=\"color:#cbd5e1;\">${esc(q.reason)}</small>` +\n  (q.crossedOutNotes ? `<br/><small style=\"color:#94a3b8;\"><i>Ignored crossed-out rough line: ${esc(q.crossedOutNotes)}</i></small>` : '') +\n  `</div>`\n).join('');\n\nconst mHtml = mistakesEntries.length === 0\n  ? `<p style=\"color:#34d399;\">Zero mistakes logged.</p>`\n  : mistakesEntries.map((m) =>\n      `<div style=\"margin:8px 0;padding:10px 12px;border-left:4px solid #f43f5e;background:#1e293b;color:#f8fafc;border-radius:4px;\">` +\n      `<b>${esc(m.questionNumber)} \u00b7 ${esc(m.mistakePattern)}</b><br/>` +\n      `<span style=\"color:#fda4af;\">Student wrote:</span> <code>${esc(m.studentWrote)}</code><br/>` +\n      `<span style=\"color:#86efac;\">Correct fix:</span> <code>${esc(m.correctFix)}</code><br/>` +\n      `<small style=\"color:#cbd5e1;\">${esc(m.whyMarksLost)}</small>` +\n      `</div>`\n    ).join('');\n\nconst dHtml = digitizedPaper.map((d) =>\n  `<div style=\"margin:8px 0;padding:10px 12px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#e2e8f0;\">` +\n  `<b>${esc(d.questionNumber)}</b>` +\n  `<pre style=\"margin:6px 0 0;white-space:pre-wrap;word-break:break-word;font-size:12px;color:#cbd5e1;\">${esc(d.cleanMarkdownLatex)}</pre>` +\n  (d.diagrams && d.diagrams.length ? `<small style=\"color:#38bdf8;\">Cropped Diagram: ${esc(d.diagrams.map((g) => `${g.label} (${g.width || '?'}x${g.height || '?'})`).join(', '))}</small>` : '') +\n  `</div>`\n).join('');\n\nconst completionHtml = `\n<div style=\"font-family:system-ui,sans-serif;max-width:740px;margin:0 auto;text-align:left;\">\n  <h2 style=\"margin:0 0 6px;\">${esc(snap.studentName)} \u2014 Score: ${score} / ${maxScore} (${percentage}%)</h2>\n  <p style=\"margin:0 0 14px;color:#475569;\">Mode: <b>${esc(snap.mode.toUpperCase())}</b> | Provider: <b>${esc(snap.provider)}</b> | OCR tokens: ${ocrCost.inputTokens}+${ocrCost.outputTokens} | Grader tokens: ${graderInputTokens}+${graderOutputTokens}</p>\n  <h3>Per-Question Marking</h3>\n  ${qHtml}\n  <h3>Digitized Paper (Clean Markdown + LaTeX)</h3>\n  ${dHtml}\n  <h3>Mistakes of Student (${mistakesEntries.length})</h3>\n  ${mHtml}\n  <h3>Frontend JSON Contract Preview</h3>\n  <pre style=\"background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-word;font-size:12px;\">${esc(JSON.stringify(frontendEvaluationJson, null, 2))}</pre>\n</div>`;\n\nreturn [{\n  json: {\n    triggerSource: snap.triggerSource,\n    mode: snap.mode,\n    provider: snap.provider,\n    models: { ocr: snap.ocrModel, grader: snap.graderModel },\n    tokenUsage: {\n      ocr: ocrCost,\n      grader: { inputTokens: graderInputTokens, outputTokens: graderOutputTokens }\n    },\n    frontendEvaluationJson,\n    mistakesFile,\n    digitizedPaper,\n    completionHtml\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-7-if-webhook",
+      "name": "7. Triggered by Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-webhook",
+              "leftValue": "={{ $json.triggerSource }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "webhook"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-7a-respond-webhook",
+      "name": "7A. Return JSON to Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4180,
+        230
+      ],
       "parameters": {
         "respondWith": "json",
         "responseBody": "={{ $json }}",
         "options": {}
-      },
-      "id": "node-respond",
-      "name": "6. Return JSON to Website",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [1480, 300]
+      }
+    },
+    {
+      "id": "node-7b-manual-summary",
+      "name": "7B. Manual Run Output (Canvas View)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        470
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
     }
   ],
   "connections": {
-    "1. Website Webhook": {
-      "main": [[{ "node": "2. Chef #1: OCR & Question Segmenter", "type": "main", "index": 0 }]]
+    "0A. Test Manually (Built-in Sample)": {
+      "main": [
+        [
+          {
+            "node": "1. Normalize Inputs & Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "2. Chef #1: OCR & Question Segmenter": {
-      "main": [[{ "node": "3. Expand Crops & Split Q1..Qn", "type": "main", "index": 0 }]]
+    "0B. Website Webhook (API Trigger)": {
+      "main": [
+        [
+          {
+            "node": "1. Normalize Inputs & Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "3. Expand Crops & Split Q1..Qn": {
-      "main": [[{ "node": "4. Chef #2: Parallel Question Grader", "type": "main", "index": 0 }]]
+    "1. Normalize Inputs & Prompts": {
+      "main": [
+        [
+          {
+            "node": "1B. Needs Built-in Sample Image?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "4. Chef #2: Parallel Question Grader": {
-      "main": [[{ "node": "5. Deterministic Score & Mistakes JSON", "type": "main", "index": 0 }]]
+    "1B. Needs Built-in Sample Image?": {
+      "main": [
+        [
+          {
+            "node": "1C. Fetch Sample Paper PNG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "1E. Input Ready (Snapshot)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "5. Deterministic Score & Mistakes JSON": {
-      "main": [[{ "node": "6. Return JSON to Website", "type": "main", "index": 0 }]]
+    "1C. Fetch Sample Paper PNG": {
+      "main": [
+        [
+          {
+            "node": "1D. Attach Sample Data URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1D. Attach Sample Data URL": {
+      "main": [
+        [
+          {
+            "node": "1E. Input Ready (Snapshot)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1E. Input Ready (Snapshot)": {
+      "main": [
+        [
+          {
+            "node": "2. Live AI or Rs 0 Sandbox?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Live AI or Rs 0 Sandbox?": {
+      "main": [
+        [
+          {
+            "node": "2A. Chef #1: Vision OCR API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "2B. Chef #1: Sandbox Demo (Rs 0)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2A. Chef #1: Vision OCR API": {
+      "main": [
+        [
+          {
+            "node": "2A-Parse. Extract OCR JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2A-Parse. Extract OCR JSON": {
+      "main": [
+        [
+          {
+            "node": "3. Inspect OCR & Prep Crops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2B. Chef #1: Sandbox Demo (Rs 0)": {
+      "main": [
+        [
+          {
+            "node": "3. Inspect OCR & Prep Crops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Inspect OCR & Prep Crops": {
+      "main": [
+        [
+          {
+            "node": "3-If. Any Diagrams to Crop?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3-If. Any Diagrams to Crop?": {
+      "main": [
+        [
+          {
+            "node": "3A. Crop Diagram PNGs (PIL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "4. Split Paper into Q1..Qn Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3A. Crop Diagram PNGs (PIL)": {
+      "main": [
+        [
+          {
+            "node": "3B. Attach Cropped Diagrams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3B. Attach Cropped Diagrams": {
+      "main": [
+        [
+          {
+            "node": "4. Split Paper into Q1..Qn Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Split Paper into Q1..Qn Items": {
+      "main": [
+        [
+          {
+            "node": "5. Live AI or Rs 0 Sandbox Grader?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Live AI or Rs 0 Sandbox Grader?": {
+      "main": [
+        [
+          {
+            "node": "5A. Chef #2: Grade Each Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "5B. Chef #2: Sandbox Grader (Rs 0)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5A. Chef #2: Grade Each Question": {
+      "main": [
+        [
+          {
+            "node": "5A-Parse. Extract Grade JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5A-Parse. Extract Grade JSON": {
+      "main": [
+        [
+          {
+            "node": "6. Deterministic Score & Mistakes File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5B. Chef #2: Sandbox Grader (Rs 0)": {
+      "main": [
+        [
+          {
+            "node": "6. Deterministic Score & Mistakes File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Deterministic Score & Mistakes File": {
+      "main": [
+        [
+          {
+            "node": "7. Triggered by Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Triggered by Webhook?": {
+      "main": [
+        [
+          {
+            "node": "7A. Return JSON to Website",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "7B. Manual Run Output (Canvas View)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
+  "active": false,
   "settings": {
     "executionOrder": "v1"
+  },
+  "versionId": "2.1.0",
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
   }
 }

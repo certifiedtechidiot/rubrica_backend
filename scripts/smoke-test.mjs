@@ -28,11 +28,36 @@ const proc = spawn(process.execPath, ['server.mjs'], {
 try {
   await waitForHealth();
 
-  // 1. Validate n8n workflow JSON loads cleanly
+  // 1. Validate both n8n workflow JSON files load cleanly
   const n8nRes = await fetch(`${BASE}/api/n8n-workflow`);
   assert.equal(n8nRes.status, 200);
   const n8nJson = await n8nRes.json();
-  assert.equal(n8nJson.nodes.length, 6);
+  assert.ok(Array.isArray(n8nJson.nodes) && n8nJson.nodes.length >= 10);
+  assert.ok(n8nJson.nodes.some((n) => n.type === 'n8n-nodes-base.manualTrigger'));
+  assert.ok(n8nJson.nodes.some((n) => n.type === 'n8n-nodes-base.webhook'));
+  assert.ok(n8nJson.nodes.some((n) => n.type === 'n8n-nodes-base.respondToWebhook'));
+  const formWf = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'n8n', 'rubrica-form-upload-workflow.json'), 'utf8')
+  );
+  assert.ok(formWf.nodes.some((n) => n.type === 'n8n-nodes-base.formTrigger'));
+
+  // 1b. Validate sample sheet & PIL diagram crop helper
+  const sampleSheetRes = await fetch(`${BASE}/api/sample-sheet`);
+  assert.equal(sampleSheetRes.status, 200);
+  const sampleSheetBody = await sampleSheetRes.json();
+  assert.ok(sampleSheetBody.dataUrl?.startsWith('data:image/png;base64,'));
+  const cropRes = await fetch(`${BASE}/api/tools/crop-diagrams`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageDataUrl: sampleSheetBody.dataUrl,
+      boxes: [{ questionNumber: 'Q3', label: '30 deg ramp', box_2d: [607, 76, 863, 569] }],
+    }),
+  });
+  assert.equal(cropRes.status, 200);
+  const cropBody = await cropRes.json();
+  assert.equal(cropBody.crops.length, 1);
+  assert.ok(cropBody.crops[0].croppedDataUrl?.startsWith('data:image/png;base64,'));
 
   // 2. Run full sandbox pipeline via single-shot REST webhook
   const runRes = await fetch(`${BASE}/api/pipeline/run`, {

@@ -1,0 +1,310 @@
+{
+  "id": "rubrica-form-upload-v2",
+  "name": "2. Rubrica Upload Form UI (/form/rubrica-upload)",
+  "nodes": [
+    {
+      "id": "form-sticky-1",
+      "name": "Note: Browser Upload Form",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        60
+      ],
+      "parameters": {
+        "content": "### Rubrica No-Code Browser Uploader (`/form/rubrica-upload`)\n- Open **`http://localhost:5678/form/rubrica-upload`** to upload a real paper photo + paste your API key safely in the browser.\n- If you leave the file blank, the core workflow loads the built-in **Aarav Verma** handwritten sample automatically.\n- Calls **`1. Rubrica Core Grading Pipeline`** at `/webhook/rubrica-evaluate` and renders your Score + Mistakes report!",
+        "width": 1160,
+        "height": 150,
+        "color": 5
+      }
+    },
+    {
+      "id": "form-1-trigger",
+      "name": "1. Student Paper Upload Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [
+        140,
+        300
+      ],
+      "parameters": {
+        "authentication": "none",
+        "formTitle": "Rubrica Exam Grader (n8n Pipeline)",
+        "formDescription": "Upload a handwritten photo (or leave empty for built-in Aarav Verma sample). Start with Sandbox Demo (Rs 0), then switch to Live AI API with your AICredits / Gemini / OpenAI key.",
+        "responseMode": "lastNode",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Student Answer Sheet Photo (leave blank for built-in sample)",
+              "fieldName": "answerFile",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".png,.jpg,.jpeg,.webp",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Run Mode",
+              "fieldName": "mode",
+              "fieldType": "dropdown",
+              "defaultValue": "Sandbox Demo (Rs 0)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Sandbox Demo (Rs 0)"
+                  },
+                  {
+                    "option": "Live AI API"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "AI Gateway / Provider",
+              "fieldName": "provider",
+              "fieldType": "dropdown",
+              "defaultValue": "AICredits Gateway",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "AICredits Gateway"
+                  },
+                  {
+                    "option": "Google Gemini"
+                  },
+                  {
+                    "option": "OpenAI"
+                  },
+                  {
+                    "option": "Anthropic"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Chef 1 OCR Model",
+              "fieldName": "ocrModel",
+              "fieldType": "text",
+              "defaultValue": "gpt-4o",
+              "placeholder": "e.g. gpt-4o or gemini-2.5-flash"
+            },
+            {
+              "fieldLabel": "Chef 2 Grader Model",
+              "fieldName": "graderModel",
+              "fieldType": "text",
+              "defaultValue": "gpt-4o",
+              "placeholder": "e.g. gpt-4o or gemini-2.5-pro"
+            },
+            {
+              "fieldLabel": "API Key (leave empty in Sandbox mode)",
+              "fieldName": "apiKey",
+              "fieldType": "password",
+              "placeholder": "Paste your API key for Live AI mode"
+            },
+            {
+              "fieldLabel": "Student Name",
+              "fieldName": "studentName",
+              "fieldType": "text",
+              "defaultValue": "Aarav Verma"
+            },
+            {
+              "fieldLabel": "Subject",
+              "fieldName": "subject",
+              "fieldType": "text",
+              "defaultValue": "Physics & Mathematics"
+            },
+            {
+              "fieldLabel": "Question Paper Text (optional)",
+              "fieldName": "questionPaperText",
+              "fieldType": "textarea"
+            },
+            {
+              "fieldLabel": "Answer Key / Marking Scheme (optional)",
+              "fieldName": "answerKeyText",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "options": {
+          "path": "rubrica-upload",
+          "buttonLabel": "Run Rubrica Pipeline"
+        }
+      },
+      "webhookId": "rubrica-form-upload"
+    },
+    {
+      "id": "form-2-if-binary",
+      "name": "2. Has Uploaded Photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-form-bin",
+              "leftValue": "={{ Boolean($binary && Object.keys($binary).length > 0) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "form-2a-extract",
+      "name": "2A. Convert Photo to Base64",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        580,
+        200
+      ],
+      "parameters": {
+        "operation": "binaryToPropery",
+        "binaryPropertyName": "={{ Object.keys($binary || {})[0] || 'answerFile' }}",
+        "destinationKey": "uploadedBase64",
+        "options": {
+          "keepSource": "both"
+        }
+      }
+    },
+    {
+      "id": "form-3-build-payload",
+      "name": "3. Prepare Webhook Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst j = item.json || {};\nlet mime = 'image/png';\ntry {\n  const bins = Object.values(item.binary || {});\n  if (bins[0]?.mimeType) mime = bins[0].mimeType;\n} catch {}\n\nreturn [{\n  json: {\n    mode: j.mode || 'Sandbox Demo (Rs 0)',\n    provider: j.provider || 'AICredits Gateway',\n    ocrModel: j.ocrModel || 'gpt-4o',\n    graderModel: j.graderModel || 'gpt-4o',\n    apiKey: j.apiKey || '',\n    studentName: j.studentName || 'Aarav Verma',\n    subject: j.subject || 'Physics & Mathematics',\n    questionPaperText: j.questionPaperText || '',\n    answerKeyText: j.answerKeyText || '',\n    answerBase64: j.uploadedBase64 || '',\n    answerMimeType: mime\n  }\n}];"
+      }
+    },
+    {
+      "id": "form-4-call-core",
+      "name": "4. Call Core Rubrica Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/rubrica-evaluate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "form-5-completion",
+      "name": "5. Render Grade & Mistakes Report",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1220,
+        300
+      ],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "={{ $json.completionHtml }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "1. Student Paper Upload Form": {
+      "main": [
+        [
+          {
+            "node": "2. Has Uploaded Photo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Has Uploaded Photo?": {
+      "main": [
+        [
+          {
+            "node": "2A. Convert Photo to Base64",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3. Prepare Webhook Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2A. Convert Photo to Base64": {
+      "main": [
+        [
+          {
+            "node": "3. Prepare Webhook Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Prepare Webhook Payload": {
+      "main": [
+        [
+          {
+            "node": "4. Call Core Rubrica Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Call Core Rubrica Pipeline": {
+      "main": [
+        [
+          {
+            "node": "5. Render Grade & Mistakes Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "2.1.0",
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
